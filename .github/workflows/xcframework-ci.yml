@@ -17,3 +17,30 @@ jobs:
     uses: Provenance-Emu/.github/.github/workflows/check-xcframework.yml@bd805e8c4967d9bd5963281be39e2ac30bed2e8f
     with:
       modules: PVRemoteLibrary PVRemoteLibraryUI
+
+  binary-consumer:
+    name: Run macOS binary consumer
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: package
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Provenance-Emu/.github
+          ref: be3b4aa3fd7714d4cc95bc8e56dc0124c76ccf1d
+          path: tools
+          persist-credentials: false
+      - name: Run unmapped-system regression against the macOS release slice
+        env:
+          PV_XCFRAMEWORK_PLATFORMS: macOS
+        run: |
+          tools/scripts/build-xcframework.sh package dist PVRemoteLibrary
+          unzip -q dist/PVRemoteLibrary.xcframework.zip -d dist
+          xcrun swift package --package-path package resolve
+          package/Tests/BinaryConsumer/check-unmapped-system.sh \
+            dist/PVRemoteLibrary.xcframework/macos-arm64_x86_64 \
+            package/.build/artifacts/pvsystems/PVSystems/PVSystems.xcframework/macos-arm64_x86_64
