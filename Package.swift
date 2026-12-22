@@ -82,9 +82,9 @@ let package = Package(
         // Versioned dependencies only: a package pinned to a revision cannot be used
         // from a package that apps depend on by version. That is why the content
         // server and RomM sources live in the apps until that client has stable tags.
-        // 1.0.2 is the first PVSystems release with a prebuilt framework. An older one
-        // would be compiled into PVRemoteLibrary's own framework.
-        .package(url: "https://github.com/Provenance-Emu/PVSystems.git", from: "1.0.2")
+        // The frameworks expose PVSystems' frozen SystemIdentifier. Build and load
+        // them against the same version so callers agree on its optional discriminator.
+        .package(url: "https://github.com/Provenance-Emu/PVSystems.git", exact: "1.0.5")
     ],
     targets: buildFromSource ? sourceTargets : binaryTargets
 )
