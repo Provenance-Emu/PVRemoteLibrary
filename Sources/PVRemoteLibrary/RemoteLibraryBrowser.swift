@@ -223,9 +223,11 @@ public final class RemoteLibraryBrowser {
     public func download(_ row: CombinedGame) {
         let reachable = Set(sources.filter(\.isReachable).map(\.id))
         guard let game = row.remotes.first(where: { reachable.contains($0.source) }),
-              let source = remote[game.source] else { return }
-        if case .failed = transfers[game.id] { downloadQueue.retry(game.id); return }
+              remote[game.source] != nil else { return }
+        if case .failed = transfers[game.id] { downloadQueue.cancel(game.id) }
         downloadQueue.enqueue(id: game.id) { [weak self, downloads, hooks] job in
+            // Queued work and direct queue retries must use the current connection.
+            guard let source = self?.remote[game.source] else { throw CancellationError() }
             let fetched = try await source.fetch(game, into: downloads) { progress in
                 Task { @MainActor in job.report(progress) }
             }

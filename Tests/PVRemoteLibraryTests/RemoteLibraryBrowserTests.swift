@@ -141,6 +141,23 @@ import Testing
         #expect(browser.rows[0].transfer == .failed("offline"))
     }
 
+    @Test func retryUsesTheReplacementSource() async throws {
+        let source = FakeSource(pages: [[remote("1")]])
+        let library = Library()
+        let browser = browser(library)
+        browser.add(source)
+        await browser.open(serverA)
+        await source.setFails(true)
+        browser.download(browser.rows[0])
+        for _ in 0..<200 where browser.rows[0].transfer != .failed("offline") { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(browser.rows[0].transfer == .failed("offline"))
+
+        browser.add(FakeSource(pages: [[remote("1")]]))
+        browser.download(browser.rows[0])
+        for _ in 0..<200 where library.imported.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(library.imported == [remote("1").id])
+    }
+
     @Test func removingASourceForgetsItsGamesAndCache() async {
         let cache = temporaryDirectory()
         let browser = browser(Library(), cache: cache)
