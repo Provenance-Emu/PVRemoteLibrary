@@ -69,6 +69,7 @@ public final class RemoteLibraryBrowser {
     @ObservationIgnored private var searchResults: [LibrarySourceID: [LibraryGame]] = [:]
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var fetches: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var transferRows: [String: Int] = [:]
     @ObservationIgnored private var links: [String: String]
     @ObservationIgnored private let hooks: Hooks
     @ObservationIgnored private let store: RemoteCatalogueStore
@@ -126,7 +127,8 @@ public final class RemoteLibraryBrowser {
             sources[index].games = cached.games
             sources[index].isStale = true
             sources[index].hasMore = false
-            fresh = !cached.isStale(now: now())
+            // A cached partial catalogue has no saved continuation cursor.
+            fresh = cached.isComplete && !cached.isStale(now: now())
             rebuild()
         } else if sources[index].phase == .loaded {
             fresh = !sources[index].isStale
@@ -137,12 +139,14 @@ public final class RemoteLibraryBrowser {
     /// Reloads the first page. On failure the games already shown stay, marked unreachable.
     public func refresh(_ id: LibrarySourceID) async {
         guard let source = remote[id], let index = index(id) else { return }
+        let previous = sources[index].phase
         let load = UUID()
         loads[id] = load
         sources[index].phase = .loading
         do {
             let page = try await source.page(CatalogueQuery(systems: playableSystems), after: nil)
             guard loads[id] == load, let index = self.index(id) else { return }
+            try Task.checkCancellation()
             cursors[id] = page.next
             sources[index].games = page.games
             sources[index].hasMore = page.next != nil
@@ -152,6 +156,13 @@ public final class RemoteLibraryBrowser {
             await persist(id)
         } catch {
             guard loads[id] == load, let index = self.index(id) else { return }
+            if error is CancellationError || Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                // A suspended scene says nothing about reachability. Keep visible
+                // games and let the next open retry even if the old page was fresh.
+                sources[index].phase = previous == .loading ? .idle : previous
+                sources[index].isStale = true
+                return
+            }
             sources[index].phase = .failed(error.localizedDescription)
             sources[index].isReachable = false
         }
@@ -164,6 +175,7 @@ public final class RemoteLibraryBrowser {
         do {
             let page = try await source.page(CatalogueQuery(systems: playableSystems), after: cursor)
             guard loads[id] == load, cursors[id] == cursor, let index = index(id) else { return }
+            guard !Task.isCancelled else { return }
             // A cursor that does not move would loop forever.
             cursors[id] = page.next == cursor ? nil : page.next
             let known = Set(sources[index].games.map(\.id))
@@ -171,7 +183,8 @@ public final class RemoteLibraryBrowser {
             sources[index].hasMore = cursors[id] != nil
             await persist(id)
         } catch {
-            guard loads[id] == load, let index = index(id) else { return }
+            guard loads[id] == load, cursors[id] == cursor, let index = index(id),
+                  !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return }
             sources[index].phase = .failed(error.localizedDescription)
         }
         rebuild()
@@ -262,8 +275,11 @@ public final class RemoteLibraryBrowser {
     }
 
     private func setTransfer(_ state: TransferState, for id: String) {
+        guard transfers[id] != state else { return }
         transfers[id] = state
-        rebuild()
+        // A progress callback cannot change membership, matches or sort order.
+        guard let index = transferRows[id] else { return }
+        rows[index].transfer = rows[index].remotes.lazy.compactMap { self.transfers[$0.id] }.first
     }
 
     // MARK: - Rows
@@ -302,5 +318,9 @@ public final class RemoteLibraryBrowser {
             merged.removeAll { $0.remotes.isEmpty }
         }
         rows = CombinedLibrary.filter(merged, search: searchText)
+        transferRows.removeAll(keepingCapacity: true)
+        for (index, row) in rows.enumerated() {
+            for game in row.remotes { transferRows[game.id] = index }
+        }
     }
 }
