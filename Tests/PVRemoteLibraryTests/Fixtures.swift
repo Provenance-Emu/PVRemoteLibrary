@@ -32,6 +32,8 @@ actor FakeSource: RemoteLibrarySource {
     var pages: [[LibraryGame]]
     var searchHits: [LibraryGame] = []
     var fails = false
+    var interrupted = false
+    func setInterrupted(_ value: Bool) { interrupted = value }
     var cover: ArtworkResult = .none
     private(set) var pageCalls = 0
     private(set) var etagsSeen: [String?] = []
@@ -48,6 +50,7 @@ actor FakeSource: RemoteLibrarySource {
 
     func page(_ query: CatalogueQuery, after cursor: CatalogueCursor?) async throws -> CataloguePage {
         pageCalls += 1
+        if interrupted { throw CancellationError() }
         if fails { throw FakeError() }
         if !query.search.isEmpty { return CataloguePage(games: searchHits) }
         let index = cursor.flatMap { Int($0.rawValue) } ?? 0

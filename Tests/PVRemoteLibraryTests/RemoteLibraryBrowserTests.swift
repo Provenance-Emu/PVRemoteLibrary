@@ -8,13 +8,14 @@ import Testing
     final class Library: @unchecked Sendable {
         var games: [LocalGameRef] = []
         var imported: [String] = []
+        var reads = 0
     }
 
     private func browser(_ library: Library, cache: URL = temporaryDirectory(), now: Date = Date()) -> RemoteLibraryBrowser {
         RemoteLibraryBrowser(
             cacheDirectory: cache, downloadDirectory: temporaryDirectory(),
             hooks: .init(
-                localGames: { library.games },
+                localGames: { library.reads += 1; return library.games },
                 importGame: { _, game in
                     library.imported.append(game.id)
                     library.games.append(LocalGameRef(id: "new", title: game.title, system: .SNES))
@@ -150,5 +151,50 @@ import Testing
         #expect(browser.rows.isEmpty)
         #expect(browser.scope == .combined)
         #expect(await RemoteCatalogueStore(directory: cache.appendingPathComponent("Catalogues")).load(serverA) == nil)
+    }
+
+    @Test func interruptedRefreshPreservesReachabilityAndCanResume() async {
+        let source = FakeSource(pages: [[remote("1")]])
+        let browser = browser(Library())
+        browser.add(source)
+        await browser.open(serverA)
+        await source.setInterrupted(true)
+        await browser.refresh(serverA)
+        #expect(browser.sources[0].isReachable)
+        #expect(browser.sources[0].phase == .loaded)
+        #expect(browser.sources[0].isStale)
+        await source.setInterrupted(false)
+        await browser.open(serverA)
+        #expect(await source.pageCalls == 3)
+    }
+
+    @Test func openingAnIncompleteCacheRestoresPaging() async {
+        let cache = temporaryDirectory()
+        let source = FakeSource(pages: [[remote("1")], [remote("2")]])
+        let first = browser(Library(), cache: cache)
+        first.add(source)
+        await first.refresh(serverA)
+        let next = browser(Library(), cache: cache)
+        next.add(source)
+        await next.open(serverA)
+        await next.loadMore(serverA)
+        #expect(next.rows.count == 2)
+    }
+
+    @Test func queuedProgressDoesNotRescanTheLibrary() async throws {
+        let library = Library()
+        let browser = browser(library)
+        let games = (0..<5000).map { remote(String($0)) }
+        let source = FakeSource(pages: [games])
+        browser.add(source)
+        await browser.open(serverA)
+        let reads = library.reads
+        let elapsed = ContinuousClock().measure {
+            browser.download(browser.rows[0])
+        }
+        print("5000 rows, enqueue:", elapsed)
+        #expect(browser.rows[0].transfer == .queued)
+        #expect(library.reads == reads)
+        browser.cancelDownload(browser.rows[0])
     }
 }
