@@ -68,7 +68,7 @@ public final class RemoteLibraryBrowser {
     @ObservationIgnored private var loads: [LibrarySourceID: UUID] = [:]
     @ObservationIgnored private var searchResults: [LibrarySourceID: [LibraryGame]] = [:]
     @ObservationIgnored private var searchTask: Task<Void, Never>?
-    @ObservationIgnored private var fetches: [String: Task<Void, Never>] = [:]
+    public let downloadQueue = LibraryDownloadQueue()
     @ObservationIgnored private var transferRows: [String: Int] = [:]
     @ObservationIgnored private var links: [String: String]
     @ObservationIgnored private let hooks: Hooks
@@ -89,6 +89,7 @@ public final class RemoteLibraryBrowser {
         linkStore = SourceLinkStore(file: cacheDirectory.appendingPathComponent("links.json"))
         links = linkStore.load()
         downloads = downloadDirectory
+        downloadQueue.onChange = { [weak self] id, state in self?.setTransfer(state, for: id) }
         rebuild()
     }
 
@@ -112,6 +113,9 @@ public final class RemoteLibraryBrowser {
         searchResults[id] = nil
         sources.removeAll { $0.id == id }
         let prefix = id.rawValue + "|"
+        for key in downloadQueue.states.keys.filter({ $0.hasPrefix(prefix) }) {
+            downloadQueue.cancel(key)
+        }
         links = links.filter { !$0.key.hasPrefix(prefix) }
         try? linkStore.save(links)
         await store.remove(id)
@@ -219,31 +223,22 @@ public final class RemoteLibraryBrowser {
     public func download(_ row: CombinedGame) {
         let reachable = Set(sources.filter(\.isReachable).map(\.id))
         guard let game = row.remotes.first(where: { reachable.contains($0.source) }),
-              let source = remote[game.source], fetches[game.id] == nil else { return }
-        setTransfer(.queued, for: game.id)
-        let report: @Sendable (FetchProgress) -> Void = { [weak self] progress in
-            Task { @MainActor in self?.report(progress, for: game.id) }
-        }
-        fetches[game.id] = Task { [weak self, downloads, hooks] in
-            do {
-                let fetched = try await source.fetch(game, into: downloads, progress: report)
-                try Task.checkCancellation()
-                self?.setTransfer(.importing, for: game.id)
-                let localID = try await hooks.importGame(fetched, game)
-                self?.finish(game.id, linkedTo: localID)
-            } catch is CancellationError {
-                self?.finish(game.id, linkedTo: nil)
-            } catch {
-                self?.fetches[game.id] = nil
-                self?.setTransfer(.failed(error.localizedDescription), for: game.id)
+              let source = remote[game.source] else { return }
+        if case .failed = transfers[game.id] { downloadQueue.retry(game.id); return }
+        downloadQueue.enqueue(id: game.id) { [weak self, downloads, hooks] job in
+            let fetched = try await source.fetch(game, into: downloads) { progress in
+                Task { @MainActor in job.report(progress) }
             }
+            try job.beginImport()
+            let localID = try await hooks.importGame(fetched, game)
+            guard let self, self.remote[game.source] != nil else { return }
+            if let localID { self.link(game, toLocal: localID) }
+            else { self.rebuild() }
         }
     }
 
     public func cancelDownload(_ row: CombinedGame) {
-        for game in row.remotes {
-            fetches[game.id]?.cancel()
-        }
+        for game in row.remotes { downloadQueue.cancel(game.id) }
     }
 
     /// Records that `localID` is the library's copy of `game`, for imports that finish later.
@@ -253,28 +248,7 @@ public final class RemoteLibraryBrowser {
         rebuild()
     }
 
-    private func report(_ progress: FetchProgress, for id: String) {
-        // Progress hops threads; ignore what arrives after the transfer ended.
-        guard fetches[id] != nil, transfers[id] != .importing else { return }
-        switch progress {
-        case .preparing: setTransfer(.queued, for: id)
-        case .downloadingIndeterminate: setTransfer(.downloadingIndeterminate, for: id)
-        case .downloading(let fraction): setTransfer(.downloading(fraction), for: id)
-        case .verifying: setTransfer(.verifying, for: id)
-        }
-    }
-
-    private func finish(_ id: String, linkedTo localID: String?) {
-        fetches[id] = nil
-        transfers[id] = nil
-        if let localID {
-            links[id] = localID
-            try? linkStore.save(links)
-        }
-        rebuild()
-    }
-
-    private func setTransfer(_ state: TransferState, for id: String) {
+    private func setTransfer(_ state: TransferState?, for id: String) {
         guard transfers[id] != state else { return }
         transfers[id] = state
         // A progress callback cannot change membership, matches or sort order.
