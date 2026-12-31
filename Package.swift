@@ -11,7 +11,7 @@ import PackageDescription
 // `main` always builds from source. The release workflow fills this in on the tagged
 // commit only, so it stays `nil` on every branch.
 // Set PV_BUILD_FROM_SOURCE=1 to build a tagged version from source instead.
-let binaryRelease: (version: String, checksums: [String: String])? = nil
+let binaryRelease: (version: String, checksums: [String: String])? = ("0.3.8", ["PVRemoteLibrary": "6b2f086911ce980b6ffe2f2cb730f25687863b71611f050b7920b6a33285aace", "PVRemoteLibraryUI": "37518a11d134efb69359f5e5b1a0149ef3978d38c8e05df899ecd7f655fa62b0"])
 
 let environment = ProcessInfo.processInfo.environment
 let buildFromSource = binaryRelease == nil || environment["PV_BUILD_FROM_SOURCE"] != nil
